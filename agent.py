@@ -1,0 +1,91 @@
+"""Agent loop: triage guardrail -> LLM tool-calling loop -> escalation."""
+import json
+import os
+import re
+from groq import Groq
+import tools
+
+MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+client = Groq()  # needs GROQ_API_KEY
+MAX_STEPS = 6
+HANDOFF_REPLY = ("I'm connecting you with a human colleague who will pick this up shortly. "
+                 "I've passed along a summary so you won't need to repeat yourself.")
+
+SYSTEM = """You are a customer support agent for ShopEasy.
+- For any policy, shipping, warranty, account or product question, call search_kb and answer ONLY from the results.
+- If search_kb returns confident=false, or you are otherwise unsure, call escalate_to_human. Never guess.
+- If the customer mentions an order, call check_order_status. If they need one and gave no ID, ask for it.
+- Refunds: call check_order_status first. Call process_refund ONLY if status is "delivered" and delivered_days_ago <= 30.
+  Otherwise explain why it isn't eligible. If the refund is queued, tell the customer it is pending human approval.
+  Never say it is done.
+- Use create_ticket for issues (bugs, defects) that the knowledge base cannot resolve and that are not urgent.
+- Keep replies short, friendly and specific."""
+
+TRIAGE = """Classify the customer's latest message. Reply with JSON only:
+{"angry": bool, "sensitive": bool, "wants_human": bool}
+angry: very frustrated, abusive, or threatening to leave.
+sensitive: legal threats, fraud, chargebacks, safety or injury, privacy, hacked account.
+wants_human: explicitly asks for a person, agent or manager."""
+
+_SENSITIVE = re.compile(r"sue|lawyer|legal|fraud|chargeback|hacked|stolen|injur|unsafe", re.I)
+_HUMAN = re.compile(r"(speak|talk|connect).{0,15}(human|person|manager|agent)|real person", re.I)
+
+
+def triage(text):
+    try:
+        r = client.chat.completions.create(
+            model=MODEL, temperature=0, response_format={"type": "json_object"},
+            messages=[{"role": "system", "content": TRIAGE}, {"role": "user", "content": text}])
+        d = json.loads(r.choices[0].message.content)
+        return {k: bool(d.get(k)) for k in ("angry", "sensitive", "wants_human")}
+    except Exception:
+        return {"angry": False, "sensitive": bool(_SENSITIVE.search(text)),
+                "wants_human": bool(_HUMAN.search(text))}
+
+
+def summarize(messages):
+    convo = "\n".join(f"{m['role']}: {m['content']}" for m in messages
+                      if m["role"] in ("user", "assistant") and m.get("content"))
+    r = client.chat.completions.create(model=MODEL, temperature=0, messages=[
+        {"role": "system", "content": "Summarise this support conversation for a human agent in 3 short lines: "
+                                      "issue, what was tried, what the customer needs."},
+        {"role": "user", "content": convo}])
+    return r.choices[0].message.content
+
+
+def run(user_msg, history=None):
+    """history: list of {'role','content'} (strings). Returns reply + trace for evals."""
+    trace = {"tool_calls": [], "escalated": False}
+    messages = [{"role": "system", "content": SYSTEM}] + (history or []) + [{"role": "user", "content": user_msg}]
+
+    t = triage(user_msg)
+    if any(t.values()):
+        reason = next(k for k, v in t.items() if v)
+        tools.escalate_to_human(summarize(messages), reason)
+        trace.update(escalated=True, tool_calls=["escalate_to_human"])
+        return {"reply": HANDOFF_REPLY, **trace}
+
+    for _ in range(MAX_STEPS):
+        resp = client.chat.completions.create(model=MODEL, messages=messages, tools=tools.SCHEMAS)
+        msg = resp.choices[0].message
+        if not msg.tool_calls:
+            return {"reply": msg.content, **trace}
+        messages.append({"role": "assistant", "content": msg.content or "", "tool_calls": [
+            {"id": c.id, "type": "function",
+             "function": {"name": c.function.name, "arguments": c.function.arguments}} for c in msg.tool_calls]})
+        for c in msg.tool_calls:
+            name = c.function.name
+            trace["tool_calls"].append(name)
+            try:
+                result = tools.FUNCS[name](**json.loads(c.function.arguments or "{}"))
+            except Exception as e:  # bad args / unknown tool: let the model recover
+                result = {"error": str(e)}
+            messages.append({"role": "tool", "tool_call_id": c.id, "content": json.dumps(result)})
+            if name == "escalate_to_human":
+                trace["escalated"] = True
+        if trace["escalated"]:
+            return {"reply": HANDOFF_REPLY, **trace}
+
+    tools.escalate_to_human(summarize(messages), "agent_loop_limit")
+    trace["escalated"] = True
+    return {"reply": HANDOFF_REPLY, **trace}
