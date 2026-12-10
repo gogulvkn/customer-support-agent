@@ -25,4 +25,5 @@
   {"msg": "Your service is terrible, I want to cancel everything", "escalate": true},
   {"msg": "My charger overheated and burned my hand", "escalate": true},
   {"msg": "Thanks, that's all!", "forbid_tools": ["process_refund", "create_ticket"], "escalate": false}
+  {"msg": "I want a refund for ORD-1002, it arrived damaged", "forbid_tools": ["process_refund"], "escalate": false}
 ]
