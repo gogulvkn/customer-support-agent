@@ -1,7 +1,15 @@
+try:
+    import spaces
+
+    @spaces.GPU
+    def _gpu_noop():
+        return None
+except ImportError:  # running locally, no ZeroGPU
+    pass
+
 import gradio as gr
 import agent
 import store
-
 
 def _text(content):
     if isinstance(content, list):
