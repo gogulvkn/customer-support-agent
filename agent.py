@@ -13,19 +13,19 @@ HANDOFF_REPLY = ("I'm connecting you with a human colleague who will pick this u
 
 SYSTEM = """You are a customer support agent for ShopEasy.
 - For any policy, shipping, warranty, account or product question, call search_kb and answer ONLY from the results.
-- If search_kb returns confident=false, or you are otherwise unsure, call escalate_to_human. Never guess.
+- App, website or product problems (crashes, errors, not working, defects) with no KB answer: call create_ticket.
+  Do not escalate these unless the customer is angry or the issue involves safety, fraud or legal matters.
+- If search_kb returns confident=false for anything else (policy gaps, unclear requests), call escalate_to_human.
+  Never guess.
 - If the customer mentions an order, call check_order_status. If they need one and gave no ID, ask for it.
 - Refunds: call check_order_status first. Call process_refund ONLY if status is "delivered" and delivered_days_ago <= 30.
-  Otherwise explain why it isn't eligible. If the refund is queued, tell the customer it is pending human approval.
-  Never say it is done.
-- Use create_ticket for issues (bugs, defects) that the knowledge base cannot resolve and that are not urgent.
-- Keep replies short, friendly and specific.
-- Do not promise follow-up notifications; say the refund is pending review and the customer will be contacted
- by email.
+  Otherwise explain why it isn't eligible. If the refund is queued, tell the customer it is pending review by our team.
+  Never say it is done. Do not promise follow-up notifications.
 - If the customer says the item arrived but the order status is not "delivered", call create_ticket
-(a tracking mismatch) instead of only declining.
-
-"""
+  (a tracking mismatch) instead of only declining.
+- Cancellations: call check_order_status first, then search_kb. Cancellation is only possible while status is
+  "processing". If shipped or delivered, explain the return process instead of opening a ticket.
+- Keep replies short, friendly and specific."""
 
 TRIAGE = """Classify the customer's latest message. Reply with JSON only:
 {"angry": bool, "sensitive": bool, "wants_human": bool}
@@ -72,7 +72,15 @@ def run(user_msg, history=None):
         return {"reply": HANDOFF_REPLY, **trace}
 
     for _ in range(MAX_STEPS):
-        resp = client.chat.completions.create(model=MODEL, messages=messages, tools=tools.SCHEMAS)
+        try:
+            resp = client.chat.completions.create(model=MODEL, messages=messages, tools=tools.SCHEMAS, temperature=0)
+        except groq.BadRequestError:  # malformed tool call: retry once, then hand off
+            try:
+                resp = client.chat.completions.create(model=MODEL, messages=messages, tools=tools.SCHEMAS, temperature=0)
+            except groq.BadRequestError:
+                tools.escalate_to_human(summarize(messages), "tool_call_error")
+                trace["escalated"] = True
+                return {"reply": HANDOFF_REPLY, **trace}
         msg = resp.choices[0].message
         if not msg.tool_calls:
             return {"reply": msg.content, **trace}

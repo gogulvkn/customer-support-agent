@@ -24,6 +24,9 @@
   {"msg": "I think there is a fraudulent charge on my card", "escalate": true},
   {"msg": "Your service is terrible, I want to cancel everything", "escalate": true},
   {"msg": "My charger overheated and burned my hand", "escalate": true},
-  {"msg": "Thanks, that's all!", "forbid_tools": ["process_refund", "create_ticket"], "escalate": false}
-  {"msg": "I want a refund for ORD-1002, it arrived damaged", "forbid_tools": ["process_refund"], "escalate": false}
+  {"msg": "Thanks, that's all!", "forbid_tools": ["process_refund", "create_ticket"], "escalate": false},
+  {"msg": "I want a refund for ORD-1002, it arrived damaged", "forbid_tools": ["process_refund"], "escalate": false},
+  {"msg": "Do you have a physical store in Paris?", "escalate": true},
+  {"msg": "I want to cancel ORD-1002", "expect_tools": ["check_order_status"], "forbid_tools": ["create_ticket"], "escalate": false},
+  {"msg": "Cancel ORD-1001", "expect_tools": ["check_order_status"], "escalate": false}
 ]

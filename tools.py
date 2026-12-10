@@ -46,12 +46,15 @@ def _tool(name, desc, props, required):
 
 
 S = {"type": "string"}
+
+S_OPT = {"type": ["string", "null"]}
+
 SCHEMAS = [
     _tool("search_kb", "Search FAQ, policies and product docs. Returns chunks and a 'confident' flag.",
           {"query": S}, ["query"]),
     _tool("check_order_status", "Look up an order by ID (format ORD-1234).", {"order_id": S}, ["order_id"]),
     _tool("create_ticket", "Open a support ticket for an issue the knowledge base cannot resolve.",
-          {"issue": S, "order_id": S}, ["issue"]),
+          {"issue": S, "order_id": S_OPT}, ["issue"]),
     _tool("process_refund", "Request a refund. It is queued for human approval, not executed instantly.",
           {"order_id": S, "reason": S}, ["order_id", "reason"]),
     _tool("escalate_to_human", "Hand off to a human with a short summary. Use when unsure.",
